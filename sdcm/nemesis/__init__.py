@@ -1758,7 +1758,6 @@ class NemesisRunner:
         if is_tablets_feature_enabled(target_node):
             args = f"--incremental-mode {incremental_mode}" if incremental_mode else ""
             with (
-                temporarily_disable_auto_repair(target_node),
                 adaptive_timeout(Operations.REPAIR, target_node, timeout=timeout) as repair_timeout,
                 self.action_log_scope("nodetool cluster repair", target=target_node.name),
             ):
@@ -1783,11 +1782,7 @@ class NemesisRunner:
         ignore_down_hosts: If True, consider only nodes that are up and normal.
         """
         mgr_cluster = self.cluster.get_cluster_manager()
-        with (
-            self.node_allocator.run_nemesis(nemesis_label="ManagerRepair") as verification_node,
-            temporarily_disable_auto_repair(verification_node),
-            self.action_log_scope("Scylla Manager repair task"),
-        ):
+        with self.action_log_scope("Scylla Manager repair task"):
             mgr_task = mgr_cluster.create_repair_task(
                 ignore_down_hosts=ignore_down_hosts, incremental_mode=incremental_mode
             )

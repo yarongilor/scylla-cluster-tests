@@ -112,8 +112,9 @@ def wait_no_active_repair_tasks(nodes: list, timeout: int = AUTO_REPAIR_DRAIN_TI
 
 @contextmanager
 def temporarily_disable_auto_repair(node, drain_timeout: int = AUTO_REPAIR_DRAIN_TIMEOUT):
-    """Disable tablet auto-repair and drain in-flight repair tasks before yielding, so a
-    user-driven repair can run without colliding with it (SCT-905). Restores it on exit.
+    """Disable tablet auto-repair and drain in-flight repair tasks before yielding, so a nemesis
+    that waits for its own repair to start does not take an auto repair for it (SCT-905). Restores
+    it on exit.
 
     Runs ALTER CLUSTER WITH auto_repair_enabled = false on `node`, which the caller picks as a node
     that stays up, and restores the previously stored value on exit. A failed restore is retried for

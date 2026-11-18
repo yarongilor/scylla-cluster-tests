@@ -10,12 +10,11 @@ from sdcm.nemesis import NemesisRunner
 
 @pytest.fixture
 def nodetool_runner():
-    """Yield a mock runner and node with adaptive timeout, auto-repair toggling and tablets detection patched out."""
+    """Yield a mock runner and node with adaptive timeout and tablets detection patched out."""
     runner = MagicMock()
     node = MagicMock()
     with (
         patch("sdcm.nemesis.adaptive_timeout"),
-        patch("sdcm.nemesis.temporarily_disable_auto_repair"),
         patch("sdcm.nemesis.is_tablets_feature_enabled", return_value=True),
     ):
         yield runner, node
@@ -25,13 +24,12 @@ def nodetool_runner():
 def runner_with_timed_out_mgr_repair():
     """Nemesis runner whose Manager repair task is still running when its wait times out.
 
-    Yields the runner and the repair task mock.
+    Returns the runner and the repair task mock.
     """
     runner = MagicMock()
     mgr_task = runner.cluster.get_cluster_manager.return_value.create_repair_task.return_value
     mgr_task.wait_and_get_final_status.side_effect = WaitForTimeoutError("repair task is still RUNNING")
-    with patch("sdcm.nemesis.temporarily_disable_auto_repair"):
-        yield runner, mgr_task
+    return runner, mgr_task
 
 
 @pytest.mark.parametrize(
