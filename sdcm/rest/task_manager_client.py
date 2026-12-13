@@ -13,7 +13,7 @@
 
 import json
 
-from sdcm.rest.remote_curl_client import RemoteCurlClient
+from sdcm.rest.remote_curl_client import RemoteCurlClient, ScyllaApiException
 
 
 class TaskManagerClient(RemoteCurlClient):
@@ -31,3 +31,13 @@ class TaskManagerClient(RemoteCurlClient):
         before starting a repair, so an empty result means that guard will pass.
         """
         return [task for task in self.list_module_tasks("repair") if task.get("state") in ("created", "running")]
+
+    def abort_task(self, task_id: str) -> None:
+        """Abort a task. For a tablet repair request this removes the request from its tablets.
+
+        Scylla answers a successful abort with an empty body. A refused abort carries a JSON error
+        with HTTP 400, which curl does not report as a failure.
+        """
+        result = self.run_remoter_curl(method="POST", path=f"abort_task/{task_id}", params={})
+        if result.stdout.strip():
+            raise ScyllaApiException(f"Scylla refused to abort task {task_id}: {result.stdout}")

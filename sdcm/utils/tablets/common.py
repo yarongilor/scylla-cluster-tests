@@ -83,10 +83,44 @@ def wait_no_active_repair_tasks(nodes: list, timeout: int = AUTO_REPAIR_DRAIN_TI
     )
 
 
+def abort_leftover_auto_repair_requests(node) -> None:
+    """Abort the auto-repair requests that are still on tablets after auto-repair is disabled.
+
+    Scylla keeps the request of a failed auto repair on its tablet and retries it only while
+    auto-repair is enabled. With auto-repair disabled the request stays, and Scylla refuses a user
+    repair of that tablet with "Tablet ... is already in repair" (SCT-1952). The tablets module
+    lists the requests of the whole cluster, so asking one node is enough.
+
+    Call it only when no repair runs. The abort of a request whose repair still runs leaves the
+    tablet in its repair transition, and the end of that transition removes the request that is on
+    the tablet by then, which can be the one of the user repair.
+    """
+    client = TaskManagerClient(node)
+    try:
+        tablet_tasks = client.list_module_tasks("tablets")
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.warning("Could not list the tablet repair requests through node %s: %s", node.name, exc)
+        return
+    for task in tablet_tasks:
+        if task.get("type") != "auto_repair":
+            continue
+        LOGGER.warning(
+            "Aborting auto-repair request %s of %s.%s, left on a tablet with auto-repair disabled",
+            task["task_id"],
+            task.get("keyspace"),
+            task.get("table"),
+        )
+        try:
+            client.abort_task(task["task_id"])
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("Could not abort auto-repair request %s: %s", task["task_id"], exc)
+
+
 @contextmanager
 def temporarily_disable_auto_repair(node, drain_timeout: int = AUTO_REPAIR_DRAIN_TIMEOUT):
-    """Disable tablet auto-repair and drain in-flight repair tasks before yielding, so a
-    user-driven repair can run without colliding with it (SCT-905). Restores it on exit.
+    """Disable tablet auto-repair, drain in-flight repair tasks and abort the auto-repair requests
+    left on tablets before yielding, so a user-driven repair can run without colliding with it
+    (SCT-905, SCT-1952). Restores it on exit. Nothing is aborted when the drain times out.
 
     Runs ALTER CLUSTER WITH auto_repair_enabled = false on `node`, which the caller picks as a node
     that stays up, and restores the previously stored value on exit. A failed restore is retried for
@@ -112,7 +146,9 @@ def temporarily_disable_auto_repair(node, drain_timeout: int = AUTO_REPAIR_DRAIN
     try:
         if was_enabled:
             set_cluster_config(node, AUTO_REPAIR_OPTION, False, ConfigScope.CLUSTER)
-            if not wait_no_active_repair_tasks(node.parent_cluster.data_nodes, timeout=drain_timeout):
+            if wait_no_active_repair_tasks(node.parent_cluster.data_nodes, timeout=drain_timeout):
+                abort_leftover_auto_repair_requests(node)
+            else:
                 LOGGER.warning(
                     "In-flight repair tasks did not finish within %s seconds, proceeding anyway", drain_timeout
                 )
