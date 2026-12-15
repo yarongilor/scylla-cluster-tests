@@ -11,12 +11,21 @@
 #
 # Copyright (c) 2026 ScyllaDB
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 from cassandra import InvalidRequest
 
 from sdcm.utils.cluster_config import ConfigScope, get_cluster_config, set_cluster_config
+
+TABLE_QUERY = call(
+    "SELECT configs[%s] FROM system_schema.scylla_tables WHERE keyspace_name = %s AND table_name = %s",
+    ("auto_repair_enabled", "ks", "t"),
+)
+KEYSPACE_QUERY = call(
+    "SELECT configs[%s] FROM system_schema.scylla_keyspaces WHERE keyspace_name = %s", ("auto_repair_enabled", "ks")
+)
+CLUSTER_QUERY = call("SELECT configs[%s] FROM system_schema.scylla_clusters", ("auto_repair_enabled",))
 
 
 @pytest.fixture()
@@ -85,7 +94,40 @@ def test_set_cluster_config_raises_when_rejected(node, cql_session):
     ],
 )
 def test_get_cluster_config_reads_the_scope(node, cql_session, scope, query, query_args):
-    """The value must be read from the requested scope only, not from a broader one."""
+    """A value stored at the requested scope must be returned without reading a wider scope."""
     cql_session.execute.return_value.one.return_value = ("true",)
     assert get_cluster_config(node, "auto_repair_enabled", *scope) == "true"
     cql_session.execute.assert_called_once_with(query, query_args)
+
+
+@pytest.mark.parametrize(
+    "scope,stored_rows,expected,queries",
+    [
+        pytest.param(
+            (ConfigScope.TABLE, "ks.t"),
+            [(None,), ("false",)],
+            "false",
+            [TABLE_QUERY, KEYSPACE_QUERY],
+            id="table-keyspace",
+        ),
+        pytest.param(
+            (ConfigScope.KEYSPACE, "ks"),
+            [(None,), ("true",)],
+            "true",
+            [KEYSPACE_QUERY, CLUSTER_QUERY],
+            id="keyspace-cluster",
+        ),
+        pytest.param(
+            (ConfigScope.TABLE, "ks.t"),
+            [(None,), (None,), None],
+            None,
+            [TABLE_QUERY, KEYSPACE_QUERY, CLUSTER_QUERY],
+            id="not-stored",
+        ),
+    ],
+)
+def test_get_cluster_config_falls_back_to_the_wider_scope(node, cql_session, scope, stored_rows, expected, queries):
+    """A scope that stores nothing must take the value of the next wider scope, as Scylla does."""
+    cql_session.execute.return_value.one.side_effect = stored_rows
+    assert get_cluster_config(node, "auto_repair_enabled", *scope) == expected
+    assert cql_session.execute.call_args_list == queries

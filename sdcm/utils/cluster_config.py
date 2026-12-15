@@ -37,21 +37,35 @@ class ConfigScope(Enum):
         self.select_from = select_from
 
 
-def get_cluster_config(node, option: str, scope: ConfigScope, name: str | None = None) -> str | None:
+def get_stored_cluster_config(node, option: str, scope: ConfigScope, name: str | None = None) -> str | None:
     """Return the value stored for an option at one scope, or None when nothing is stored there.
 
-    `name` is the keyspace for the KEYSPACE scope, `keyspace.table` for the TABLE scope, and not
-    given for the CLUSTER scope. This is the stored value, not the effective one: a table that
-    stores nothing returns None even when its keyspace or the cluster stores a value.
-
-    Reads the system_schema tables that store the options, until Scylla has a statement for it (SCYLLADB-5994).
-
-    Raises InvalidRequest on Scylla releases without CQL cluster configuration.
+    `name` is as in get_cluster_config. Reads the system_schema tables that store the options.
     """
     scope_key = name.split(".") if name else ()
     with node.parent_cluster.cql_connection_patient(node, verbose=False) as session:
         row = session.execute(f"SELECT configs[%s] FROM system_schema.{scope.select_from}", (option, *scope_key)).one()
     return row[0] if row else None
+
+
+def get_cluster_config(node, option: str, scope: ConfigScope, name: str | None = None) -> str | None:
+    """Return the value of an option that applies at a scope, or None when no scope stores it.
+
+    `name` is the keyspace for the KEYSPACE scope, `keyspace.table` for the TABLE scope, and not
+    given for the CLUSTER scope. The value is the one stored at the scope or, when nothing is stored
+    there, at the next wider one: TABLE, then KEYSPACE, then CLUSTER. With None, Scylla uses the
+    default of the option.
+
+    Computed from the stored values until Scylla has a statement for it (SCYLLADB-5994).
+
+    Raises InvalidRequest on Scylla releases without CQL cluster configuration.
+    """
+    names = {ConfigScope.TABLE: name, ConfigScope.KEYSPACE: name and name.split(".")[0], ConfigScope.CLUSTER: None}
+    scopes = list(names)
+    for wider_scope in scopes[scopes.index(scope) :]:
+        if (value := get_stored_cluster_config(node, option, wider_scope, names[wider_scope])) is not None:
+            return value
+    return None
 
 
 def set_cluster_config(node, option: str, value: bool | str, scope: ConfigScope, name: str | None = None) -> None:
